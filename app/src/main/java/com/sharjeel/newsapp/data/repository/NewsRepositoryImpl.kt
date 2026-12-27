@@ -1,5 +1,6 @@
 package com.sharjeel.newsapp.data.repository
 
+import android.util.Base64
 import android.util.Log
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.auth.FirebaseAuth
@@ -10,6 +11,7 @@ import com.sharjeel.newsapp.data.remote.CurrentsApi
 import com.sharjeel.newsapp.domain.model.Article
 import com.sharjeel.newsapp.domain.model.NewsSource
 import com.sharjeel.newsapp.domain.repository.NewsRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
@@ -27,30 +29,27 @@ class NewsRepositoryImpl @Inject constructor(
     private val auth: FirebaseAuth,
     private val generativeModel: GenerativeModel
 ) : NewsRepository {
-
     private val usersCollection = firestore.collection("users")
     private val sourcesCollection = firestore.collection("sources")
 
     override suspend fun getTopHeadlines(category: String?): Result<List<Article>> {
         return try {
             Log.d("NewsRepo", "Fetching headlines for category: $category")
-
             val combinedArticles = mutableListOf<Article>()
-
             if (category != null && category.lowercase() != "all" && category.lowercase() != "general") {
                 combinedArticles.addAll(fetchSearchFromCurrents(category))
             } else {
                 combinedArticles.addAll(fetchFromCurrents())
             }
-
             if (combinedArticles.isEmpty()) {
                 Log.e("NewsRepo", "Currents API returned no news. Loading Mock Data.")
                 combinedArticles.addAll(getMockArticles())
             }
-
             val finalArticles = combinedArticles.distinctBy { it.title }.take(50)
             Log.d("NewsRepo", "Returning ${finalArticles.size} articles")
             Result.success(finalArticles)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("NewsRepo", "getTopHeadlines fatal error: ${e.message}", e)
             Result.success(getMockArticles())
@@ -70,7 +69,6 @@ class NewsRepositoryImpl @Inject constructor(
                     else if (it.startsWith("http://")) it.replace("http://", "https://")
                     else it
                 } ?: ""
-
                 Article(
                     title = dto.title ?: "Latest News Update",
                     description = dto.description ?: "",
@@ -83,15 +81,16 @@ class NewsRepositoryImpl @Inject constructor(
                     sourceId = ""
                 )
             } ?: emptyList()
-
             articles
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("NewsRepo", "fetchFromCurrents: ERROR: ${e.message}", e)
             emptyList()
         }
     }
 
-    private fun getMockArticles(): List<Article> {
+    internal fun getMockArticles(): List<Article> {
         return listOf(
             Article(
                 title = "Global Tech Innovation Summit: The Future of AI and Robotics",
@@ -117,13 +116,13 @@ class NewsRepositoryImpl @Inject constructor(
             } else {
                 combinedArticles.addAll(fetchFromCurrents())
             }
-
             if (combinedArticles.isEmpty()) {
                 combinedArticles.addAll(getMockArticles())
             }
-
             val finalArticles = combinedArticles.distinctBy { it.title }.take(50)
             Result.success(finalArticles)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             Result.success(getMockArticles())
         }
@@ -143,7 +142,6 @@ class NewsRepositoryImpl @Inject constructor(
                     else if (it.startsWith("http://")) it.replace("http://", "https://")
                     else it
                 } ?: ""
-
                 Article(
                     title = dto.title ?: "Search Results",
                     description = dto.description ?: "",
@@ -156,8 +154,9 @@ class NewsRepositoryImpl @Inject constructor(
                     sourceId = ""
                 )
             } ?: emptyList()
-
             articles
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("NewsRepo", "fetchSearchFromCurrents ERROR for $query: ${e.message}", e)
             emptyList()
@@ -185,6 +184,8 @@ class NewsRepositoryImpl @Inject constructor(
                 )
             } ?: emptyList()
             Result.success(articles)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -194,7 +195,7 @@ class NewsRepositoryImpl @Inject constructor(
         return Result.success(getDefaultSources())
     }
 
-    private fun getDefaultSources(): List<NewsSource> {
+    internal fun getDefaultSources(): List<NewsSource> {
         return listOf(
             NewsSource("bbc-news", "BBC News", "Breaking news, family, and global analysis.", "General", "https://www.bbc.co.uk/news"),
             NewsSource("cnn", "CNN", "World news and international headlines.", "General", "https://edition.cnn.com"),
@@ -213,6 +214,8 @@ class NewsRepositoryImpl @Inject constructor(
                 transaction.update(sourceRef, "followerCount", FieldValue.increment(1))
             }.await()
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             try {
                 val uid = auth.currentUser?.uid ?: throw Exception("User not logged in")
@@ -220,6 +223,8 @@ class NewsRepositoryImpl @Inject constructor(
                     .update("followedSources", FieldValue.arrayUnion(sourceId))
                     .await()
                 Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
             } catch (inner: Exception) {
                 Result.failure(inner)
             }
@@ -236,6 +241,8 @@ class NewsRepositoryImpl @Inject constructor(
                 transaction.update(sourceRef, "followerCount", FieldValue.increment(-1))
             }.await()
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             try {
                 val uid = auth.currentUser?.uid ?: throw Exception("User not logged in")
@@ -243,6 +250,8 @@ class NewsRepositoryImpl @Inject constructor(
                     .update("followedSources", FieldValue.arrayRemove(sourceId))
                     .await()
                 Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
             } catch (inner: Exception) {
                 Result.failure(inner)
             }
@@ -257,15 +266,25 @@ class NewsRepositoryImpl @Inject constructor(
         }
     }
 
+    private fun encodeBookmarkId(url: String): String {
+        return runCatching {
+            Base64.encodeToString(url.toByteArray(), Base64.NO_WRAP)
+        }.getOrElse {
+            java.util.Base64.getEncoder().encodeToString(url.toByteArray())
+        }
+    }
+
     override suspend fun bookmarkArticle(article: Article): Result<Unit> {
         return try {
             val uid = auth.currentUser?.uid ?: throw Exception("User not logged in")
             usersCollection.document(uid)
                 .collection("bookmarks")
-                .document(android.util.Base64.encodeToString(article.url.toByteArray(), android.util.Base64.NO_WRAP))
+                .document(encodeBookmarkId(article.url))
                 .set(article)
                 .await()
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -276,10 +295,12 @@ class NewsRepositoryImpl @Inject constructor(
             val uid = auth.currentUser?.uid ?: throw Exception("User not logged in")
             usersCollection.document(uid)
                 .collection("bookmarks")
-                .document(android.util.Base64.encodeToString(articleUrl.toByteArray(), android.util.Base64.NO_WRAP))
+                .document(encodeBookmarkId(articleUrl))
                 .delete()
                 .await()
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -300,10 +321,12 @@ class NewsRepositoryImpl @Inject constructor(
             val uid = auth.currentUser?.uid ?: return false
             val doc = usersCollection.document(uid)
                 .collection("bookmarks")
-                .document(android.util.Base64.encodeToString(articleUrl.toByteArray(), android.util.Base64.NO_WRAP))
+                .document(encodeBookmarkId(articleUrl))
                 .get()
                 .await()
             doc.exists()
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             false
         }
@@ -316,6 +339,8 @@ class NewsRepositoryImpl @Inject constructor(
                 .update("hiddenArticles", FieldValue.arrayUnion(articleUrl))
                 .await()
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -328,6 +353,8 @@ class NewsRepositoryImpl @Inject constructor(
                 .update("blockedSources", FieldValue.arrayUnion(sourceId))
                 .await()
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -344,6 +371,8 @@ class NewsRepositoryImpl @Inject constructor(
                 )
             ).await()
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -371,6 +400,8 @@ class NewsRepositoryImpl @Inject constructor(
             val prompt = "Summarize the following news article in exactly 3 concise bullet points:\n\n$content"
             val response = generativeModel.generateContent(prompt)
             Result.success(response.text ?: "No summary generated.")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -381,6 +412,8 @@ class NewsRepositoryImpl @Inject constructor(
             val prompt = "Translate the following news article into $targetLanguage. Keep the tone professional:\n\n$content"
             val response = generativeModel.generateContent(prompt)
             Result.success(response.text ?: "Translation failed.")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -391,12 +424,14 @@ class NewsRepositoryImpl @Inject constructor(
             val prompt = "Analyze the sentiment of this news article. Respond with only one word: Positive, Negative, or Neutral.\n\n$content"
             val response = generativeModel.generateContent(prompt)
             Result.success(response.text ?: "Neutral")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
 
-    private fun extractSearchKeywords(query: String): String {
+    internal fun extractSearchKeywords(query: String): String {
         val stopWords = setOf(
             "who", "what", "where", "when", "why", "how", "is", "are", "was", "were", "the", "a", "an",
             "kon", "kya", "hai", "hain", "ka", "ki", "ke", "ko", "par", "me", "tell", "me", "about",
@@ -416,23 +451,18 @@ class NewsRepositoryImpl @Inject constructor(
             val relevantContext = if (context == null) {
                 val cleanKeywords = extractSearchKeywords(query)
                 Log.d("AkhbarAI", "Extracted search keywords: '$cleanKeywords' from query: '$query'")
-
                 var searchResults = fetchSearchFromCurrents(cleanKeywords).take(10)
-
                 if (searchResults.isEmpty()) {
                     Log.d("AkhbarAI", "Keyword search empty. Fetching latest top headlines as context.")
                     searchResults = fetchFromCurrents().take(10)
                 }
-
                 if (searchResults.isNotEmpty()) {
                     searchResults.joinToString("\n") { article ->
                         "- Title: ${article.title}\n  Summary: ${article.description}\n  Source: ${article.sourceName}\n  Date: ${article.publishedAt}"
                     }
                 } else null
             } else null
-
             val currentDate = SimpleDateFormat("EEEE, dd MMMM yyyy", Locale.getDefault()).format(Date())
-
             val systemPrompt = """
                 You are 'Akhbar AI', a high-intelligence, globally aware assistant. 
                 You have two powerful capabilities:
@@ -446,10 +476,8 @@ class NewsRepositoryImpl @Inject constructor(
                 - If the query is about news (e.g. "What happened in the stock market today?"), use the provided news context and mention the source/date from the context.
                 - Be factual, polite, and reply in the EXACT language used by the user (English, Urdu, or Roman Urdu).
                 - DO NOT say "I am just a news assistant" or "I don't have information". If you know it, say it.
-                
                 Current System Date: $currentDate
             """.trimIndent()
-
             val fullPrompt = buildString {
                 append(systemPrompt)
                 if (!relevantContext.isNullOrBlank()) {
@@ -463,9 +491,10 @@ class NewsRepositoryImpl @Inject constructor(
                 append("\n\nUSER QUESTION: ")
                 append(query)
             }
-
             val response = generativeModel.generateContent(fullPrompt)
             Result.success(response.text ?: "I'm sorry, I couldn't process that request.")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("AkhbarAI", "Error in askAiAssistant: ${e.message}", e)
             Result.failure(e)
@@ -477,6 +506,8 @@ class NewsRepositoryImpl @Inject constructor(
             val prompt = "Rewrite this news headline to be more engaging and catchy, but keep it factual. Respond with ONLY the new headline:\n\n$title"
             val response = generativeModel.generateContent(prompt)
             Result.success(response.text ?: title)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
